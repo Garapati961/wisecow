@@ -13,8 +13,8 @@ permissions:
 
 env:
   AWS_REGION: us-east-1
-  ECR_REPOSITORY: wisecow/latest
-  EKS_CLUSTER_NAME: wisecow-eks
+  ECR_REPOSITORY: wiscoew/latest
+  EKS_CLUSTER_NAME: wesicow-eks
   K8S_NAMESPACE: wisecow
   K8S_DEPLOYMENT: wisecow-deployment
   K8S_CONTAINER: wisecow
