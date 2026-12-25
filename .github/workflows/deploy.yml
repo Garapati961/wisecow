@@ -1,5 +1,5 @@
 
-name: Wisecow CI-CD to AWS EKS
+name: Test AWS OIDC Authentication
 
 on:
   push:
@@ -11,84 +11,23 @@ permissions:
   contents: read
   id-token: write
 
-env:
-  AWS_REGION: us-east-1
-  ECR_REPOSITORY: wiscoew/latest
-  EKS_CLUSTER_NAME: wesicow-eks
-  K8S_NAMESPACE: wisecow
-  K8S_DEPLOYMENT: wisecow-deployment
-  K8S_CONTAINER: wisecow
-
 jobs:
-  build-and-deploy:
-    name: Build, Push and Deploy
+  test-oidc:
     runs-on: ubuntu-latest
 
     steps:
-      # 1. Download source code from GitHub
-      - name: Checkout source code
-        uses: actions/checkout@v4
+      - name: Check GitHub identity
+        run: |
+          echo "Repository: $GITHUB_REPOSITORY"
+          echo "Branch: $GITHUB_REF"
+          echo "Event: $GITHUB_EVENT_NAME"
 
-      # 2. Authenticate with AWS using OIDC
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
+          aws-region: us-east-1
+          audience: sts.amazonaws.com
 
-      # 3. Get AWS account ID
-      - name: Get AWS account ID
-        id: aws-account
-        run: |
-          ACCOUNT_ID=$(aws sts get-caller-identity \
-            --query Account --output text)
-          echo "account_id=$ACCOUNT_ID" >> "$GITHUB_OUTPUT"
-
-      # 4. Login to Amazon ECR
-      - name: Login to Amazon ECR
-        uses: aws-actions/amazon-ecr-login@v2
-
-      # 5. Build Docker image
-      - name: Build Docker image
-        run: |
-          IMAGE_URI="${{ steps.aws-account.outputs.account_id }}.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPOSITORY}:${GITHUB_SHA}"
-
-          docker build \
-            -f dockerfile \
-            -t "$IMAGE_URI" .
-
-          echo "IMAGE_URI=$IMAGE_URI" >> "$GITHUB_ENV"
-
-      # 6. Push image to ECR
-      - name: Push Docker image to ECR
-        run: |
-          docker push "$IMAGE_URI"
-
-      # 7. Connect to EKS cluster
-      - name: Configure kubectl
-        run: |
-          aws eks update-kubeconfig \
-            --region "$AWS_REGION" \
-            --name "$EKS_CLUSTER_NAME"
-
-      # 8. Update Kubernetes Deployment
-      - name: Deploy new image to Kubernetes
-        run: |
-          kubectl set image \
-            deployment/$K8S_DEPLOYMENT \
-            $K8S_CONTAINER=$IMAGE_URI \
-            -n $K8S_NAMESPACE
-
-      # 9. Wait for rolling update
-      - name: Verify Kubernetes rollout
-        run: |
-          kubectl rollout status \
-            deployment/$K8S_DEPLOYMENT \
-            -n $K8S_NAMESPACE \
-            --timeout=180s
-
-      # 10. Show running pods
-      - name: Check Kubernetes pods
-        run: |
-          kubectl get pods -n $K8S_NAMESPACE
-          kubectl get deployment -n $K8S_NAMESPACE
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
