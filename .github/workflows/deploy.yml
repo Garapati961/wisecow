@@ -1,61 +1,112 @@
 
-name: Test AWS OIDC Authentication
+name: Wisecow CI-CD to AWS EKS
 
 on:
   push:
     branches:
       - main
   workflow_dispatch:
+
 permissions:
   contents: read
   id-token: write
 
+env:
+  AWS_REGION: us-east-1
+  ECR_REPOSITORY: wiscoew/latest
+  EKS_CLUSTER_NAME: wesicow-eks
+  K8S_NAMESPACE: wisecow
+  K8S_DEPLOYMENT: wisecow-deployment
+  K8S_CONTAINER: wisecow
+
 jobs:
-  test-oidc:
+  build-and-deploy:
+    name: Build, Push and Deploy Wisecow
     runs-on: ubuntu-latest
 
     steps:
-      - name: Check GitHub identity
-        run: |
-          echo "Repository: $GITHUB_REPOSITORY"
-          echo "Branch: $GITHUB_REF"
-          echo "Event: $GITHUB_EVENT_NAME"
-      - name: Debug GitHub identity
-        run: |
-          echo "Repository = $GITHUB_REPOSITORY"
-          echo "Branch = $GITHUB_REF"
-          echo "Event = $GITHUB_EVENT_NAME"
-      - name: Debug GitHub OIDC claims
-        run: |
-          echo "Repository: $GITHUB_REPOSITORY"
-          echo "Branch: $GITHUB_REF"
-          echo "Event: $GITHUB_EVENT_NAME"
+      # 1. Download application source code
+      - name: Checkout source code
+        uses: actions/checkout@v4
 
-          TOKEN=$(curl -sS \
-            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" \
-            | jq -r '.value')
-
-          export OIDC_TOKEN="$TOKEN"
-
-          python3 - <<'PY'
-          import os, json, base64
-
-          token = os.environ["OIDC_TOKEN"]
-          payload = token.split(".")[1]
-          payload += "=" * (-len(payload) % 4)
-          claims = json.loads(base64.urlsafe_b64decode(payload))
-
-          for key in ["iss", "aud", "sub", "repository", "ref"]:
-              print(f"{key}: {claims.get(key)}")
-          PY
-
+      # 2. Authenticate with AWS using OIDC
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
-          aws-region: us-east-1
+          aws-region: ${{ env.AWS_REGION }}
           audience: sts.amazonaws.com
 
+      # 3. Verify AWS authentication
       - name: Verify AWS identity
-        run: aws sts get-caller-identity
+        run: |
+          aws sts get-caller-identity
+
+      # 4. Get AWS account ID
+      - name: Get AWS account ID
+        id: aws-account
+        run: |
+          ACCOUNT_ID=$(aws sts get-caller-identity \
+            --query Account --output text)
+          echo "account_id=$ACCOUNT_ID" >> "$GITHUB_OUTPUT"
+
+      # 5. Login to Amazon ECR
+      - name: Login to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # 6. Build Docker image
+      - name: Build Docker image
+        run: |
+          IMAGE_URI="${{ steps.aws-account.outputs.account_id }}.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPOSITORY}"
+
+          test -f dockerfile
+
+          docker build \
+            -f dockerfile \
+            -t "$IMAGE_URI:${GITHUB_SHA}" \
+            -t "$IMAGE_URI:latest" .
+
+          echo "IMAGE_URI=$IMAGE_URI" >> "$GITHUB_ENV"
+
+      # 7. Push both image tags to ECR
+      - name: Push Docker image to ECR
+        run: |
+          docker push "$IMAGE_URI:${GITHUB_SHA}"
+          docker push "$IMAGE_URI:latest"
+
+      # 8. Connect to EKS cluster
+      - name: Configure kubectl
+        run: |
+          aws eks update-kubeconfig \
+            --region "$AWS_REGION" \
+            --name "$EKS_CLUSTER_NAME"
+
+      # 9. Check Kubernetes access
+      - name: Check Kubernetes access
+        run: |
+          kubectl get deployment \
+            "$K8S_DEPLOYMENT" \
+            -n "$K8S_NAMESPACE"
+
+      # 10. Update Kubernetes Deployment
+      - name: Deploy new image to Kubernetes
+        run: |
+          kubectl set image \
+            deployment/"$K8S_DEPLOYMENT" \
+            "$K8S_CONTAINER=$IMAGE_URI:${GITHUB_SHA}" \
+            -n "$K8S_NAMESPACE"
+
+      # 11. Verify rolling update
+      - name: Verify Kubernetes rollout
+        run: |
+          kubectl rollout status \
+            deployment/"$K8S_DEPLOYMENT" \
+            -n "$K8S_NAMESPACE" \
+            --timeout=300s
+
+      # 12. Check running pods
+      - name: Check Kubernetes pods
+        run: |
+          kubectl get pods -n "$K8S_NAMESPACE"
+          kubectl get deployment -n "$K8S_NAMESPACE"
+          kubectl get svc -n "$K8S_NAMESPACE"
